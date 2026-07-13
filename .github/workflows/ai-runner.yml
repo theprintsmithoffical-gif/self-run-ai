@@ -1,13 +1,16 @@
-name: 💬 AI Chat Bot (WhatsApp Style)
+name: 🤖 AI Chat Dashboard
 
 on:
-  issue_comment:
-    types: [created]  # Jab koi comment likhe
+  workflow_dispatch:
+    inputs:
+      prompt:
+        description: 'Apna sawal likhein'
+        required: true
+        type: string
+        default: 'Assalam-o-Alaikum! Aap kaise hain?'
 
 jobs:
-  chat-reply:
-    # Sirf tab chalayein jab comment "/ask" se start ho
-    if: contains(github.event.comment.body, '/ask')
+  run-ai:
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
@@ -19,8 +22,8 @@ jobs:
         id: cache-model
         uses: actions/cache@v3
         with:
-          path: ./models/microsoft/DialoGPT-medium
-          key: model-microsoft-DialoGPT-medium-Linux
+          path: ./models/gpt2
+          key: model-gpt2-Linux  # GPT2 chhota hai aur tez hai
 
       - name: 🐍 Python Setup
         uses: actions/setup-python@v5
@@ -28,87 +31,68 @@ jobs:
           python-version: '3.10'
 
       - name: 📦 Install Dependencies
-        run: |
-          pip install transformers torch
+        run: pip install transformers torch
 
-      - name: 📥 Download Model (Pehli baar)
+      - name: 📥 Download Model
         if: steps.cache-model.outputs.cache-hit != 'true'
         run: |
           python -c "
           from transformers import AutoModelForCausalLM, AutoTokenizer
-          model_name = 'microsoft/DialoGPT-medium'
+          model_name = 'gpt2'
           tokenizer = AutoTokenizer.from_pretrained(model_name)
           model = AutoModelForCausalLM.from_pretrained(model_name)
-          model.save_pretrained('./models/' + model_name)
-          tokenizer.save_pretrained('./models/' + model_name)
+          tokenizer.pad_token = tokenizer.eos_token
+          model.save_pretrained('./models/gpt2')
+          tokenizer.save_pretrained('./models/gpt2')
           "
 
-      - name: 🤖 Generate Reply aur Issue par comment karein
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}  # GitHub apne aap deta hai
+      - name: 🤖 Generate Jawab (Sirf Naya Text)
+        id: ai_response
         run: |
-          # Comment se '/ask' ko hata kar sawal alag karein
-          PROMPT="${{ github.event.comment.body }}"
-          PROMPT=${PROMPT#"/ask "}
-          
           python -c "
           from transformers import AutoModelForCausalLM, AutoTokenizer
           import os
           
-          model_path = './models/microsoft/DialoGPT-medium'
+          model_path = './models/gpt2'
           tokenizer = AutoTokenizer.from_pretrained(model_path)
           model = AutoModelForCausalLM.from_pretrained(model_path)
           
-          prompt = os.environ['PROMPT']
-          
+          prompt = '${{ github.event.inputs.prompt }}'
           inputs = tokenizer.encode(prompt, return_tensors='pt')
-          # Sirf naya text generate karein (input ko repeat nahi karega)
+          
           outputs = model.generate(
               inputs,
-              max_new_tokens=100,
+              max_new_tokens=80,  # Sirf 80 naye words
               pad_token_id=tokenizer.eos_token_id,
               do_sample=True,
-              temperature=0.8,
-              top_p=0.9
+              temperature=0.9,
+              top_k=50
           )
           
-          # Sirf naye generated words ko decode karein (prompt ko hata kar)
+          # 🚀 IMPORTANT: Sirf naye words lo, purana prompt nahi!
           response = tokenizer.decode(outputs[0][inputs.shape[1]:], skip_special_tokens=True)
           
-          # Agar jawab khali ho to default message
           if not response:
-              response = 'Maaf karein, mujhe samajh nahi aaya. Kuch aur poochiye.'
+              response = 'Mujhe kuch samajh nahi aaya, dobara poochiye.'
           
-          print(f'RESPONSE={response}')
+          # File mein save karein taake summary mein use kar saken
+          with open('response.txt', 'w') as f:
+              f.write(response)
+          print('Jawab generate ho gaya!')
           "
-          
-          # Response ko environment variable mein save karein
-          echo "RESPONSE<<EOF" >> $GITHUB_ENV
-          python -c "
-          from transformers import AutoModelForCausalLM, AutoTokenizer
-          import os
-          model_path = './models/microsoft/DialoGPT-medium'
-          tokenizer = AutoTokenizer.from_pretrained(model_path)
-          model = AutoModelForCausalLM.from_pretrained(model_path)
-          prompt = os.environ['PROMPT']
-          inputs = tokenizer.encode(prompt, return_tensors='pt')
-          outputs = model.generate(inputs, max_new_tokens=100, pad_token_id=tokenizer.eos_token_id, do_sample=True)
-          response = tokenizer.decode(outputs[0][inputs.shape[1]:], skip_special_tokens=True)
-          if not response: response = 'Kuch aur poochiye.'
-          print(response)
-          " >> $GITHUB_ENV
-          echo "EOF" >> $GITHUB_ENV
-          
-      - name: 💬 Reply as Comment on Issue
-        uses: actions/github-script@v7
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          script: |
-            const issue = context.issue;
-            const response = process.env.RESPONSE || "Jawab generate nahi ho saka.";
-            await github.rest.issues.createComment({
-              issue_number: issue.number,
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              body: `🤖 **AI Bot:**\n\n> ${response}`
-            });
+
+      - name: 📝 Chat-Style Summary Dashboard (DeepSeek Look)
+        run: |
+          {
+            echo '## 💬 AI Chat Dashboard'
+            echo ''
+            echo '| | |'
+            echo '|---|---|'
+            echo '| **🧑 You** | ${{ github.event.inputs.prompt }} |'
+            echo '| **🤖 AI Bot** | '"$(cat response.txt)"' |'
+            echo ''
+            echo '### 📋 Full Response'
+            echo '```'
+            cat response.txt
+            echo '```'
+          } >> $GITHUB_STEP_SUMMARY
