@@ -1,140 +1,114 @@
-name: 🤖 Multi-Model AI Runner
+name: 💬 AI Chat Bot (WhatsApp Style)
 
 on:
-  workflow_dispatch:
-    inputs:
-      model_choice:
-        description: 'AI Model Select karein'
-        required: true
-        default: 'microsoft/DialoGPT-medium'
-        type: choice
-        options:
-          - distilgpt2
-          - microsoft/DialoGPT-medium
-          - gpt2
-          - facebook/blenderbot-400M-distill
-          - EleutherAI/gpt-neo-125M
-      prompt:
-        description: 'Apna sawal likhein'
-        required: true
-        type: string
-        default: 'Assalam-o-Alaikum! Aap kaise hain?'
-      max_length:
-        description: 'Jawab ki lambai (words)'
-        required: false
-        type: number
-        default: 100
+  issue_comment:
+    types: [created]  # Jab koi comment likhe
 
 jobs:
-  run-ai:
+  chat-reply:
+    # Sirf tab chalayein jab comment "/ask" se start ho
+    if: contains(github.event.comment.body, '/ask')
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
 
     steps:
       - name: 📥 Code download
         uses: actions/checkout@v4
 
-      # 🔑 Important: Har model ka apna alag cache hoga
-      - name: 🔄 Model Cache (Har model ke liye alag)
+      - name: 🔄 Model Cache
         id: cache-model
         uses: actions/cache@v3
         with:
-          path: ./models/${{ github.event.inputs.model_choice }}
-          key: model-${{ github.event.inputs.model_choice }}-${{ runner.os }}
-          restore-keys: |
-            model-${{ github.event.inputs.model_choice }}-${{ runner.os }}
+          path: ./models/microsoft/DialoGPT-medium
+          key: model-microsoft-DialoGPT-medium-Linux
 
       - name: 🐍 Python Setup
         uses: actions/setup-python@v5
         with:
           python-version: '3.10'
 
-      - name: 📦 Dependencies Install
+      - name: 📦 Install Dependencies
         run: |
-          pip install --upgrade pip
-          pip install transformers torch accelerate
+          pip install transformers torch
 
-      - name: 📥 Model Download (Sirf agar cache nahi hai)
+      - name: 📥 Download Model (Pehli baar)
         if: steps.cache-model.outputs.cache-hit != 'true'
         run: |
           python -c "
           from transformers import AutoModelForCausalLM, AutoTokenizer
-          import os
-          
-          model_name = '${{ github.event.inputs.model_choice }}'
-          save_path = f'./models/{model_name}'
-          
-          print(f'⏳ Model downloading: {model_name}...')
+          model_name = 'microsoft/DialoGPT-medium'
           tokenizer = AutoTokenizer.from_pretrained(model_name)
           model = AutoModelForCausalLM.from_pretrained(model_name)
-          
-          os.makedirs(save_path, exist_ok=True)
-          model.save_pretrained(save_path)
-          tokenizer.save_pretrained(save_path)
-          print('✅ Model downloaded and saved!')
+          model.save_pretrained('./models/' + model_name)
+          tokenizer.save_pretrained('./models/' + model_name)
           "
 
-      - name: 🤖 AI Model Chalayein aur Jawab Lein
+      - name: 🤖 Generate Reply aur Issue par comment karein
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}  # GitHub apne aap deta hai
         run: |
+          # Comment se '/ask' ko hata kar sawal alag karein
+          PROMPT="${{ github.event.comment.body }}"
+          PROMPT=${PROMPT#"/ask "}
+          
           python -c "
           from transformers import AutoModelForCausalLM, AutoTokenizer
-          import torch
+          import os
           
-          model_name = '${{ github.event.inputs.model_choice }}'
-          model_path = f'./models/{model_name}'
-          prompt = '${{ github.event.inputs.prompt }}'
-          max_len = int('${{ github.event.inputs.max_length }}')
-          
-          # Model load karein
-          print('🔄 Model load ho raha hai...')
+          model_path = './models/microsoft/DialoGPT-medium'
           tokenizer = AutoTokenizer.from_pretrained(model_path)
           model = AutoModelForCausalLM.from_pretrained(model_path)
           
-          # Kuch models mein pad_token nahi hota, is liye fix
-          if tokenizer.pad_token is None:
-              tokenizer.pad_token = tokenizer.eos_token
+          prompt = os.environ['PROMPT']
           
-          # Input encode
           inputs = tokenizer.encode(prompt, return_tensors='pt')
-          
-          # Attention mask add karein (warnings se bachne ke liye)
-          attention_mask = torch.ones(inputs.shape, dtype=torch.long)
-          
-          # Response generate karein
+          # Sirf naya text generate karein (input ko repeat nahi karega)
           outputs = model.generate(
               inputs,
-              attention_mask=attention_mask,
-              max_length=max_len,
+              max_new_tokens=100,
               pad_token_id=tokenizer.eos_token_id,
               do_sample=True,
               temperature=0.8,
               top_p=0.9
           )
           
-          response = tokenizer.decode(outputs[0], skip_special_tokens=True)
+          # Sirf naye generated words ko decode karein (prompt ko hata kar)
+          response = tokenizer.decode(outputs[0][inputs.shape[1]:], skip_special_tokens=True)
           
-          # Output print karein
-          print('\n' + '='*60)
-          print(f'🤖 MODEL: {model_name}')
-          print('='*60)
-          print(f'❓ SAWAL: {prompt}')
-          print('='*60)
-          print(f'✅ JAWAB:')
-          print(response)
-          print('='*60)
+          # Agar jawab khali ho to default message
+          if not response:
+              response = 'Maaf karein, mujhe samajh nahi aaya. Kuch aur poochiye.'
+          
+          print(f'RESPONSE={response}')
           "
-
-      - name: 📝 GitHub Summary Mein Jawab Save karein
-        run: |
-          echo "## 🤖 AI Model Result" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "| Detail | Value |" >> $GITHUB_STEP_SUMMARY
-          echo "|--------|-------|" >> $GITHUB_STEP_SUMMARY
-          echo "| **Model** | ${{ github.event.inputs.model_choice }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| **Prompt** | ${{ github.event.inputs.prompt }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| **Status** | ✅ Success |" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "**Response:**" >> $GITHUB_STEP_SUMMARY
-          echo "```" >> $GITHUB_STEP_SUMMARY
-          echo "Jawab upar console mein dekhein" >> $GITHUB_STEP_SUMMARY
-          echo "```" >> $GITHUB_STEP_SUMMARY
+          
+          # Response ko environment variable mein save karein
+          echo "RESPONSE<<EOF" >> $GITHUB_ENV
+          python -c "
+          from transformers import AutoModelForCausalLM, AutoTokenizer
+          import os
+          model_path = './models/microsoft/DialoGPT-medium'
+          tokenizer = AutoTokenizer.from_pretrained(model_path)
+          model = AutoModelForCausalLM.from_pretrained(model_path)
+          prompt = os.environ['PROMPT']
+          inputs = tokenizer.encode(prompt, return_tensors='pt')
+          outputs = model.generate(inputs, max_new_tokens=100, pad_token_id=tokenizer.eos_token_id, do_sample=True)
+          response = tokenizer.decode(outputs[0][inputs.shape[1]:], skip_special_tokens=True)
+          if not response: response = 'Kuch aur poochiye.'
+          print(response)
+          " >> $GITHUB_ENV
+          echo "EOF" >> $GITHUB_ENV
+          
+      - name: 💬 Reply as Comment on Issue
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const issue = context.issue;
+            const response = process.env.RESPONSE || "Jawab generate nahi ho saka.";
+            await github.rest.issues.createComment({
+              issue_number: issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: `🤖 **AI Bot:**\n\n> ${response}`
+            });
