@@ -1,0 +1,140 @@
+name: 🤖 Multi-Model AI Runner
+
+on:
+  workflow_dispatch:
+    inputs:
+      model_choice:
+        description: 'AI Model Select karein'
+        required: true
+        default: 'microsoft/DialoGPT-medium'
+        type: choice
+        options:
+          - distilgpt2
+          - microsoft/DialoGPT-medium
+          - gpt2
+          - facebook/blenderbot-400M-distill
+          - EleutherAI/gpt-neo-125M
+      prompt:
+        description: 'Apna sawal likhein'
+        required: true
+        type: string
+        default: 'Assalam-o-Alaikum! Aap kaise hain?'
+      max_length:
+        description: 'Jawab ki lambai (words)'
+        required: false
+        type: number
+        default: 100
+
+jobs:
+  run-ai:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: 📥 Code download
+        uses: actions/checkout@v4
+
+      # 🔑 Important: Har model ka apna alag cache hoga
+      - name: 🔄 Model Cache (Har model ke liye alag)
+        id: cache-model
+        uses: actions/cache@v3
+        with:
+          path: ./models/${{ github.event.inputs.model_choice }}
+          key: model-${{ github.event.inputs.model_choice }}-${{ runner.os }}
+          restore-keys: |
+            model-${{ github.event.inputs.model_choice }}-${{ runner.os }}
+
+      - name: 🐍 Python Setup
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: 📦 Dependencies Install
+        run: |
+          pip install --upgrade pip
+          pip install transformers torch accelerate
+
+      - name: 📥 Model Download (Sirf agar cache nahi hai)
+        if: steps.cache-model.outputs.cache-hit != 'true'
+        run: |
+          python -c "
+          from transformers import AutoModelForCausalLM, AutoTokenizer
+          import os
+          
+          model_name = '${{ github.event.inputs.model_choice }}'
+          save_path = f'./models/{model_name}'
+          
+          print(f'⏳ Model downloading: {model_name}...')
+          tokenizer = AutoTokenizer.from_pretrained(model_name)
+          model = AutoModelForCausalLM.from_pretrained(model_name)
+          
+          os.makedirs(save_path, exist_ok=True)
+          model.save_pretrained(save_path)
+          tokenizer.save_pretrained(save_path)
+          print('✅ Model downloaded and saved!')
+          "
+
+      - name: 🤖 AI Model Chalayein aur Jawab Lein
+        run: |
+          python -c "
+          from transformers import AutoModelForCausalLM, AutoTokenizer
+          import torch
+          
+          model_name = '${{ github.event.inputs.model_choice }}'
+          model_path = f'./models/{model_name}'
+          prompt = '${{ github.event.inputs.prompt }}'
+          max_len = int('${{ github.event.inputs.max_length }}')
+          
+          # Model load karein
+          print('🔄 Model load ho raha hai...')
+          tokenizer = AutoTokenizer.from_pretrained(model_path)
+          model = AutoModelForCausalLM.from_pretrained(model_path)
+          
+          # Kuch models mein pad_token nahi hota, is liye fix
+          if tokenizer.pad_token is None:
+              tokenizer.pad_token = tokenizer.eos_token
+          
+          # Input encode
+          inputs = tokenizer.encode(prompt, return_tensors='pt')
+          
+          # Attention mask add karein (warnings se bachne ke liye)
+          attention_mask = torch.ones(inputs.shape, dtype=torch.long)
+          
+          # Response generate karein
+          outputs = model.generate(
+              inputs,
+              attention_mask=attention_mask,
+              max_length=max_len,
+              pad_token_id=tokenizer.eos_token_id,
+              do_sample=True,
+              temperature=0.8,
+              top_p=0.9
+          )
+          
+          response = tokenizer.decode(outputs[0], skip_special_tokens=True)
+          
+          # Output print karein
+          print('\n' + '='*60)
+          print(f'🤖 MODEL: {model_name}')
+          print('='*60)
+          print(f'❓ SAWAL: {prompt}')
+          print('='*60)
+          print(f'✅ JAWAB:')
+          print(response)
+          print('='*60)
+          "
+
+      - name: 📝 GitHub Summary Mein Jawab Save karein
+        run: |
+          echo "## 🤖 AI Model Result" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Detail | Value |" >> $GITHUB_STEP_SUMMARY
+          echo "|--------|-------|" >> $GITHUB_STEP_SUMMARY
+          echo "| **Model** | ${{ github.event.inputs.model_choice }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| **Prompt** | ${{ github.event.inputs.prompt }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| **Status** | ✅ Success |" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Response:**" >> $GITHUB_STEP_SUMMARY
+          echo "```" >> $GITHUB_STEP_SUMMARY
+          echo "Jawab upar console mein dekhein" >> $GITHUB_STEP_SUMMARY
+          echo "```" >> $GITHUB_STEP_SUMMARY
